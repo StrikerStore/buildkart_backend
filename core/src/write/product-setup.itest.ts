@@ -207,3 +207,68 @@ test('duplicate keeps the price breaks and the quote link, not the stock or ware
   assert.equal(variant.stockQty, 0);
   assert.equal(variant.warehouseStock.length, 0);
 });
+
+/** Two sizes in two colours, each colour with its own photo on every size. */
+async function wire() {
+  const [red, blue] = await Promise.all(
+    ['red', 'blue'].map((name) =>
+      prisma.media.create({
+        data: {
+          r2Key: `products/${name}-${Date.now()}-${Math.random()}.webp`,
+          filename: `${name}.webp`,
+          mimeType: 'image/webp',
+          sizeBytes: 1,
+          status: 'READY',
+        },
+      }),
+    ),
+  );
+  const photos: Record<string, string> = { Red: red!.id, Blue: blue!.id };
+  const payload = {
+    nameEn: 'Copper Wire, 90 m',
+    taxPercent: '18',
+    imageMediaIds: [red!.id, blue!.id],
+    axes: [
+      { name: 'Size', values: ['1 sq mm', '1.5 sq mm'] },
+      { name: 'Colour', values: ['Red', 'Blue'] },
+    ],
+    variants: ['1 sq mm', '1.5 sq mm'].flatMap((size) =>
+      ['Red', 'Blue'].map((colour) => ({
+        matrixKey: `${size}\u001F${colour}`,
+        price: '2000',
+        imageMediaId: photos[colour],
+      })),
+    ),
+  };
+  const result = await core.createProduct(await ownerActor(), payload);
+  assert.ok(result.ok, JSON.stringify(result));
+  return { id: result.data.id, payload, red: red!.id, blue: blue!.id };
+}
+
+async function photosOf(productId: string) {
+  const form = await core.getProductForForm(await ownerActor(), productId);
+  return form!.variants.map((variant) => variant.imageMediaId);
+}
+
+test("each colour's photo is kept on every size, through a second save", async () => {
+  const { id, payload, red, blue } = await wire();
+  assert.deepEqual(await photosOf(id), [red, blue, red, blue]);
+
+  const again = await core.updateProduct(await ownerActor(), id, payload);
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.deepEqual(await photosOf(id), [red, blue, red, blue]);
+});
+
+test('a photo taken off the product leaves its colour without one', async () => {
+  const { id, payload, red } = await wire();
+  const saved = await core.updateProduct(await ownerActor(), id, { ...payload, imageMediaIds: [red] });
+  assert.ok(saved.ok, JSON.stringify(saved));
+  assert.deepEqual(await photosOf(id), [red, null, red, null]);
+});
+
+test("duplicate keeps each colour's photo, on the copy's own images", async () => {
+  const { id, red, blue } = await wire();
+  const copy = await core.duplicateProduct(await ownerActor(), id);
+  assert.ok(copy.ok);
+  assert.deepEqual(await photosOf(copy.data.id), [red, blue, red, blue]);
+});

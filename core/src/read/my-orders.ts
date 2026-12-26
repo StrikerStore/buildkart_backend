@@ -59,6 +59,7 @@ const LIST_SELECT = {
       // stored as columns — so a rename never rewrites a past order.
       variantSnapshot: true,
       quantity: true,
+      variant: { select: { image: { select: { media: { select: { r2Key: true } } } } } },
       product: {
         select: {
           handle: true,
@@ -168,7 +169,7 @@ function toListItem(order: ListRow): MyOrderListItemDto {
         nameEn: snapshot.nameEn,
         nameHi: snapshot.nameHi ?? null,
         quantity: item.quantity,
-        imageKey: item.product?.images[0]?.media.r2Key ?? null,
+        imageKey: item.variant?.image?.media.r2Key ?? item.product?.images[0]?.media.r2Key ?? null,
       };
     }),
   };
@@ -292,6 +293,7 @@ export async function getMyOrder(actor: Actor, orderId: string): Promise<MyOrder
           unitPrice: true,
           lineTotal: true,
           taxableAmount: true,
+          variant: { select: { image: { select: { media: { select: { r2Key: true } } } } } },
           product: {
             select: {
               handle: true,
@@ -394,7 +396,7 @@ export async function getMyOrder(actor: Actor, orderId: string): Promise<MyOrder
         quantity: item.quantity,
         unitPrice: decimalToString(item.unitPrice),
         lineTotal: decimalToString(item.lineTotal),
-        imageKey: item.product?.images[0]?.media.r2Key ?? null,
+        imageKey: item.variant?.image?.media.r2Key ?? item.product?.images[0]?.media.r2Key ?? null,
         orderedQuantity: item.orderedQuantity,
       };
     }),

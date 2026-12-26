@@ -317,6 +317,19 @@ async function persistVariants(
     });
   }
 
+  /*
+   * The form names a variant's photo by its media id; the column points at this
+   * product's own image row, which both callers have just written. A photo no
+   * longer on the product has no row, and the variant simply has none.
+   */
+  const imageIdByMedia = new Map(
+    (
+      await tx.productImage.findMany({ where: { productId }, select: { id: true, mediaId: true } })
+    ).map((image) => [image.mediaId, image.id]),
+  );
+  const imageIdFor = (mediaId: string | null) =>
+    mediaId === null ? null : (imageIdByMedia.get(mediaId) ?? null);
+
   const byKey = new Map(existing.map((v) => [v.matrixKey, v]));
   /** Every saved row's id by its combination, for the links written after. */
   const idByKey = new Map<string, string>();
@@ -372,7 +385,7 @@ async function persistVariants(
           ...stock,
           ...optionColumnsFor(row.matrixKey),
           position: index,
-          imageId: row.imageMediaId,
+          imageId: imageIdFor(row.imageMediaId),
           ...(changed ? { priceUpdatedAt: new Date() } : {}),
         },
       });
@@ -401,7 +414,7 @@ async function persistVariants(
           ...variantScalars(row),
           ...optionColumnsFor(row.matrixKey),
           position: index,
-          imageId: row.imageMediaId,
+          imageId: imageIdFor(row.imageMediaId),
           priceUpdatedAt: new Date(),
         },
         select: { id: true },

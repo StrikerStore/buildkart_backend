@@ -389,6 +389,9 @@ export async function getProductForForm(
       .map((value) => value.value),
   }));
 
+  // A variant points at the product's image row; the form speaks media ids.
+  const mediaIdByImage = new Map(product.images.map((image) => [image.id, image.mediaId]));
+
   // Decimal is a class instance and cannot cross the Server Component boundary,
   // so every money value becomes a normalised two-place string here.
   const variants = product.variants.map((variant) =>
@@ -417,7 +420,7 @@ export async function getProductForForm(
       inventoryPolicy: variant.inventoryPolicy,
       inventoryTracked: variant.inventoryTracked,
       barcode: variant.barcode ?? '',
-      imageMediaId: variant.imageId,
+      imageMediaId: variant.imageId ? (mediaIdByImage.get(variant.imageId) ?? null) : null,
       isActive: variant.isActive,
       distanceBaseAddition: normalizeMoney(variant.distanceBaseAddition.toString()),
       // Trailing zeros trimmed, like the tax rate: "5", not "5.00".

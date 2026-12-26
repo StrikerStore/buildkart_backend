@@ -90,8 +90,14 @@ export async function duplicateProduct(
           })),
         },
       },
-      select: { id: true },
+      select: { id: true, images: { select: { id: true, mediaId: true } } },
     });
+
+    // Each variant's photo, carried from the original's image row to the copy's.
+    const copiedImageByMedia = new Map(copy.images.map((image) => [image.mediaId, image.id]));
+    const copiedImageFor = new Map(
+      source.images.map((image) => [image.id, copiedImageByMedia.get(image.mediaId) ?? null]),
+    );
 
     for (const option of source.options) {
       await tx.productOption.create({
@@ -151,6 +157,7 @@ export async function duplicateProduct(
           distanceBaseAddition: variant.distanceBaseAddition,
           distanceBlockKm: variant.distanceBlockKm,
           distancePerBlockAddition: variant.distancePerBlockAddition,
+          imageId: variant.imageId ? (copiedImageFor.get(variant.imageId) ?? null) : null,
           isActive: variant.isActive,
           position: variant.position,
           priceUpdatedAt: new Date(),
