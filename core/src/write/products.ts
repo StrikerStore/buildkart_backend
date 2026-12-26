@@ -13,12 +13,12 @@
 import { prisma, Prisma } from '@buildkart/database';
 import {
   actionError,
-  actionErrorFromZod,
   actionOk,
   describeProblem,
   generateSkusFor,
   MATRIX_SEPARATOR,
   parseMetafieldCell,
+  productInputError,
   productInputSchema,
   normalizeMoney,
   richText,
@@ -675,7 +675,7 @@ export async function createProduct(actor: Actor, input: unknown): Promise<Actio
   const adminId = adminIdOf(actor);
 
   const parsed = productInputSchema.safeParse(input);
-  if (!parsed.success) return actionErrorFromZod(parsed.error);
+  if (!parsed.success) return productInputError(parsed.error, input);
   const data = withGeneratedSkus(parsed.data);
 
   const problems = validate(data);
@@ -740,7 +740,7 @@ export async function updateProduct(
   const adminId = adminIdOf(actor);
 
   const parsed = productInputSchema.safeParse(input);
-  if (!parsed.success) return actionErrorFromZod(parsed.error);
+  if (!parsed.success) return productInputError(parsed.error, input);
   const data = withGeneratedSkus(parsed.data);
 
   const problems = validate(data);

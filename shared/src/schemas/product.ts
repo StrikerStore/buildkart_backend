@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { optionalText } from './common.ts';
+import { actionErrorFromZod, optionalText, type ActionResult } from './common.ts';
 import { optionAxisSchema, variantRowSchema } from './variant.ts';
 import { metafieldValuesSchema } from './metafield.ts';
 import { productTaxFields } from './tax.ts';
@@ -136,18 +136,21 @@ export const productInputSchema = z
     message: 'Two variants ended up with the same option combination.',
     path: ['variants'],
   })
-  .refine(
-    (v) =>
-      v.variants.every(
-        (r) => r.compareAtPrice === undefined || Number(r.compareAtPrice) > Number(r.price),
-      ),
-    { message: 'MRP must be higher than the selling price.', path: ['variants'] },
-  )
+  .superRefine((v, ctx) => {
+    for (const [index, row] of v.variants.entries()) {
+      if (row.compareAtPrice === undefined || Number(row.compareAtPrice) > Number(row.price)) continue;
+      ctx.addIssue({
+        code: 'custom',
+        message: 'MRP must be higher than the selling price.',
+        path: ['variants', index, 'compareAtPrice'],
+      });
+    }
+  })
   /* The ladder rules, through the one shared validator. See `schemas/variant.ts`. */
   .superRefine((v, ctx) => {
-    for (const row of v.variants) {
+    for (const [index, row] of v.variants.entries()) {
       for (const problem of validateTierLadder(v.bulkTierBasis, row.price, row.tiers)) {
-        ctx.addIssue({ code: 'custom', message: problem, path: ['variants'] });
+        ctx.addIssue({ code: 'custom', message: problem, path: ['variants', index, 'tiers'] });
       }
     }
   })
@@ -172,6 +175,59 @@ export const productInputSchema = z
   });
 
 export type ProductInput = z.infer<typeof productInputSchema>;
+
+/** What the form calls each variant field, for the error that names it. */
+const VARIANT_FIELD_LABELS: Record<string, string> = {
+  sku: 'SKU',
+  price: 'Price',
+  compareAtPrice: 'MRP',
+  tiers: 'Bulk price',
+  costPerItem: 'Cost per item',
+  unitLabelEn: 'Unit',
+  unitLabelHi: 'Unit (Hindi)',
+  stockQty: 'Stock',
+  stockQtyLoaded: 'Stock',
+  lowStockThreshold: 'Low stock alert',
+  barcode: 'Barcode',
+  distanceBaseAddition: 'Distance base',
+  distanceBlockKm: 'Distance block',
+  distancePerBlockAddition: 'Distance addition',
+  quoteCoverage: 'Quote coverage',
+  warehouseStock: 'Warehouse stock',
+};
+
+/**
+ * `actionErrorFromZod`, naming the variant and field behind a `variants` error.
+ *
+ * Flattened, "Enter an amount like 410" is no help on a twelve-row matrix. A
+ * product without options has one row and needs no naming, so it is left alone.
+ */
+export function productInputError(error: z.ZodError, input: unknown): ActionResult<never> {
+  const result = actionErrorFromZod(error);
+  if (result.ok) return result;
+
+  const rows = (input as { variants?: Array<{ matrixKey?: unknown }> } | null)?.variants;
+  const messages = new Set<string>();
+  for (const issue of error.issues) {
+    const [root, index, field] = issue.path;
+    if (root !== 'variants' || typeof index !== 'number') continue;
+    const key = Array.isArray(rows) ? rows[index]?.matrixKey : undefined;
+    if (typeof key !== 'string' || key === '') continue;
+    const label = VARIANT_FIELD_LABELS[String(field)] ?? String(field ?? 'variant');
+    messages.add(`${key.split(MATRIX_SEPARATOR).join(' / ')} (${label}): ${issue.message}`);
+  }
+
+  const [first] = messages;
+  if (!first) return result;
+  const more = messages.size - 1;
+  return {
+    ...result,
+    fieldErrors: {
+      ...result.fieldErrors,
+      variants: more > 0 ? `${first} ${more} more to fix in the variants.` : first,
+    },
+  };
+}
 
 /** Query state for the product index, mirrored into the URL. */
 export const productListQuerySchema = z.object({

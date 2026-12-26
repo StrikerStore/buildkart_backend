@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { emptyVariantDraft } from '../variants.ts';
-import { productInputSchema } from './product.ts';
+import { productInputError, productInputSchema } from './product.ts';
 import { variantRowSchema } from './variant.ts';
 
 const row = { matrixKey: '', price: '432', stockQty: 10 };
@@ -66,4 +66,49 @@ test('the quote material: absent leaves links alone, null removes them', () => {
     'CEMENT',
   );
   assert.equal(productInputSchema.safeParse({ ...product, quoteMaterial: 'GRAVEL' }).success, false);
+});
+
+/** A two-size product, as the form sends it, with changes to its second row. */
+function sizes(changes: Record<string, unknown>) {
+  return {
+    ...product,
+    axes: [{ name: 'Size', values: ['1 sq mm', '1.5 sq mm'] }],
+    variants: [
+      { ...row, matrixKey: '1 sq mm', stockQty: 100 },
+      { ...row, matrixKey: '1.5 sq mm', stockQty: 100, ...changes },
+    ],
+  };
+}
+
+function refusal(input: unknown): string | undefined {
+  const parsed = productInputSchema.safeParse(input);
+  assert.equal(parsed.success, false);
+  const result = productInputError(parsed.error!, input);
+  return result.ok ? undefined : result.fieldErrors.variants;
+}
+
+test('a valid multi-variant product with stock parses', () => {
+  assert.equal(productInputSchema.safeParse(sizes({})).success, true);
+});
+
+test('a refused variant is named, with the field at fault', () => {
+  assert.equal(
+    refusal(sizes({ price: '' })),
+    '1.5 sq mm (Price): Enter an amount like 410 or 410.50',
+  );
+  assert.equal(
+    refusal(sizes({ compareAtPrice: '432' })),
+    '1.5 sq mm (MRP): MRP must be higher than the selling price.',
+  );
+  assert.match(
+    refusal(sizes({ tiers: [{ threshold: '10', unitPrice: '500' }] })) ?? '',
+    /^1\.5 sq mm \(Bulk price\): Price break 1: the bulk rate must be below/,
+  );
+});
+
+test('a product without options keeps the plain message', () => {
+  assert.equal(
+    refusal({ ...product, variants: [{ ...row, price: '' }] }),
+    'Enter an amount like 410 or 410.50',
+  );
 });
