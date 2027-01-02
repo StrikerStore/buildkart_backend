@@ -9,6 +9,7 @@
  */
 import { z } from 'zod';
 import {
+  cachedRead,
   getAppConfig,
   saveAppConfig,
   deleteBanner,
@@ -17,6 +18,7 @@ import {
   deletePage,
   deleteHomepageSection,
   getSettings,
+  isAdmin,
   isR2Configured,
   listBanners,
   listCustomerReviews,
@@ -74,7 +76,13 @@ import { adminProcedure, publicProcedure, router } from '../trpc.ts';
 const payload = z.unknown();
 
 export const contentRouter = router({
-  settings: publicProcedure.query(() => getSettings()),
+  /*
+   * Cached for shoppers, never for an admin: the Settings form edits what this
+   * returns, and its next-order-number preview moves with every order placed.
+   */
+  settings: publicProcedure.query(({ ctx }) =>
+    isAdmin(ctx.actor) ? getSettings() : cachedRead('settings', getSettings),
+  ),
 
   /**
    * Server configuration the admin cannot work out for itself.
@@ -207,14 +215,17 @@ export const contentRouter = router({
     .mutation(({ ctx, input }) => saveCheckoutLocation(ctx.actor, input)),
 
   // --- SEO ---------------------------------------------------------------
-  seoDefaults: publicProcedure.query(() => getSeoDefaults()),
+  // Uncached for an admin, like `settings`: the SEO form edits this.
+  seoDefaults: publicProcedure.query(({ ctx }) =>
+    isAdmin(ctx.actor) ? getSeoDefaults() : cachedRead('seoDefaults', getSeoDefaults),
+  ),
 
   /*
    * Two procedures over one setting, because they answer different questions.
    * The public one returns what the storefront will actually show; the admin
    * one returns everything the owner is editing, parked messages included.
    */
-  announcements: publicProcedure.query(() => getAnnouncementBar()),
+  announcements: publicProcedure.query(() => cachedRead('announcements', getAnnouncementBar)),
   announcementBar: adminProcedure.query(({ ctx }) => getAnnouncementBarAdmin(ctx.actor)),
   saveAnnouncementBar: adminProcedure
     .input(payload)
@@ -257,7 +268,13 @@ export const contentRouter = router({
 
   publishedMenu: publicProcedure
     .input(z.object({ handle: z.string().min(1).max(64) }))
-    .query(({ input }) => getPublishedMenu(input.handle)),
+    .query(({ input }) =>
+      // Only the handles that exist: any other string is the caller's own, and
+      // must not become a cache key.
+      (MENU_HANDLES as readonly string[]).includes(input.handle)
+        ? cachedRead(`menu:${input.handle}`, () => getPublishedMenu(input.handle))
+        : getPublishedMenu(input.handle),
+    ),
 
   /*
    * The first thing the mobile app asks at launch: is this build still served,

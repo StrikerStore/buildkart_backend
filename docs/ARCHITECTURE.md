@@ -149,11 +149,20 @@ designed not to. Three rules keep that from regressing:
    call. Resist a chatty `getCategory` / `getChildren` / `getProducts` trio.
 2. **Batching on.** Use tRPC's `httpBatchLink` so calls that do happen in one render
    collapse into a single request.
-3. **Cache at the edge of the app, not inside it.** Storefront content reads
-   (menus, sections, banners, pages, policies) go through Next's `'use cache'` with tags.
-   The API invalidates them: on any content write it calls the revalidation endpoint on
-   each app. This replaces the admin→website webhook described in the storefront plan —
-   with an API in the middle, invalidation has an obvious owner.
+3. **Remember what is the same for everybody, for a minute.** Two small in-memory caches,
+   both strict 60-second ones that share a load between simultaneous visitors:
+   - **API** (`core/src/read-cache.ts`): the home page's contents, the category tree, the
+     published menus, settings, SEO defaults and the announcement bar. Any admin mutation
+     clears it, in `adminProcedure`.
+   - **Website** (`lib/api/shared-cache.ts`): the same reads minus the home page, plus the
+     media configuration, so most pages no longer ask the API for their header and footer.
+     Nothing clears it; an edit shows within the minute.
+
+   Nothing personal goes in either. Distance prices are applied after the cache, and carts,
+   sessions, locations and stock on a product page are always read live. Not Next's
+   `'use cache'`: that needs Cache Components, which every page reading cookies in the root
+   layout would have to be restructured for. Both caches are per process — run a second API
+   instance and a save clears only the one that handled it, leaving up to two minutes.
 
 Budget: a storefront page should make **one** tRPC call in the common case, two at most.
 If a page needs three, the router is modelled wrong.

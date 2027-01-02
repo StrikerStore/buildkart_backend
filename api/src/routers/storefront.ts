@@ -20,6 +20,7 @@
  */
 import { z } from 'zod';
 import {
+  cachedRead,
   confirmRazorpayPayment,
   handlePayuReturn,
   listSavedCards,
@@ -133,7 +134,7 @@ export const storefrontRouter = router({
     .query(({ input }) => getHomeFeed(input ?? {})),
 
   /** The category tree behind the header strip and the nav sheet. */
-  categoryNav: publicProcedure.query(() => listCategoryNav()),
+  categoryNav: publicProcedure.query(() => cachedRead('categoryNav', listCategoryNav)),
 
   /*
    * `null` for a missing category rather than a thrown NOT_FOUND.

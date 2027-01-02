@@ -35,6 +35,7 @@ export * from './category-rule-sets.ts';
 export * from './membership.ts';
 export * from './tiers.ts';
 export * from './r2.ts';
+export * from './read-cache.ts';
 export * from './secrets.ts';
 export * from './csv/import-pipeline.ts';
 export * from './csv/image-fetcher.ts';

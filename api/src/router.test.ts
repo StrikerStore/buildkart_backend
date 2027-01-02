@@ -9,7 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TRPCError } from '@trpc/server';
-import { PUBLIC_ACTOR } from '@buildkart/core';
+import { cachedRead, clearReadCache, PUBLIC_ACTOR } from '@buildkart/core';
 import { appRouter } from './routers/index.ts';
 import type { ApiContext } from './context.ts';
 
@@ -155,4 +155,28 @@ test('an error carries no stack trace by default', async () => {
     } as never) as { data?: { stack?: string } };
     assert.equal(shaped.data?.stack, undefined, 'the stack must not reach a caller');
   }
+});
+
+/*
+ * The shared read cache: an admin save must drop it, and nothing else should —
+ * a cache every page view cleared would never be warm.
+ */
+async function survives(run: () => Promise<unknown>): Promise<boolean> {
+  clearReadCache();
+  await cachedRead('probe', async () => 'remembered');
+  await codeOf(run);
+  return (await cachedRead('probe', async () => 'reloaded')) === 'remembered';
+}
+
+test('an admin mutation clears the read cache, even one that fails', async () => {
+  const caller = appRouter.createCaller(admin);
+  assert.equal(await survives(() => caller.operations.analyseImport({ jobId: '' })), false);
+});
+
+test('an admin query, a public read and a refused mutation leave the read cache alone', async () => {
+  const asAdmin = appRouter.createCaller(admin);
+  const asShopper = appRouter.createCaller(trustedAnonymous);
+  assert.equal(await survives(() => asAdmin.catalog.productForm({ id: '' })), true);
+  assert.equal(await survives(() => asShopper.content.config()), true);
+  assert.equal(await survives(() => asShopper.operations.analyseImport({ jobId: '' })), true);
 });

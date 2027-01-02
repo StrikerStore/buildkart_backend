@@ -71,6 +71,7 @@ import { decimalToString, dateToIso } from '../dto.ts';
 import { TIER_SELECT, bestTier, toTierDtos } from '../tiers.ts';
 import { categoryTreeMembershipWhere } from '../membership.ts';
 import { countsFor } from '../category-rule-sets.ts';
+import { cachedRead } from '../read-cache.ts';
 import { getSettings } from './settings.ts';
 import {
   distanceParamsOf,
@@ -1243,6 +1244,13 @@ const BANNER_SELECT = {
   mediaMobile: { select: { r2Key: true } },
 } satisfies Prisma.BannerSelect;
 
+type ProductSectionDto = Extract<StorefrontSectionDto, { products: unknown }>;
+
+/** A product band before pricing: the rows its cards will be made from. */
+type UnpricedSection = Omit<ProductSectionDto, 'products'> & { rows: CardRow[] };
+
+type LoadedSection = Exclude<StorefrontSectionDto, ProductSectionDto> | UnpricedSection;
+
 /**
  * The whole home page in one call.
  *
@@ -1250,11 +1258,37 @@ const BANNER_SELECT = {
  * contents: a five-section home page would otherwise be six round trips over
  * HTTP, and the batch link cannot help when the later calls depend on the first
  * one's answer.
+ *
+ * In two halves. What the page is made of is the same for everybody and is
+ * remembered for a minute; what a distance-priced product costs depends on
+ * where the shopper is, so the cards are priced afresh on every call and never
+ * stored.
  */
 export async function getHomeFeed(point: StorefrontPoint = {}): Promise<StorefrontHomeDto> {
-  const now = new Date();
+  const { hero, sections, bottom } = await cachedRead('home', loadHome);
+
   // One for the whole page, so a product in three sections is routed once.
   const pricer = distancePricerFor(storefrontPointOf(point));
+  await pricer.prime(sections.flatMap((section) => ('rows' in section ? section.rows : [])));
+
+  return {
+    hero,
+    sections: sections.map((section) => {
+      if (!('rows' in section)) return section;
+      const { rows, ...head } = section;
+      return { ...head, products: rows.map((row) => toCardDto(row, pricer)) };
+    }),
+    bottom,
+  };
+}
+
+/** Everything on the home page that does not depend on who is looking at it. */
+async function loadHome(): Promise<{
+  hero: StorefrontBannerDto[];
+  sections: LoadedSection[];
+  bottom: StorefrontBannerDto[];
+}> {
+  const now = new Date();
 
   const [hero, strip, bottom, sections] = await Promise.all([
     prisma.banner.findMany({
@@ -1290,7 +1324,7 @@ export async function getHomeFeed(point: StorefrontPoint = {}): Promise<Storefro
     : null;
 
   const resolved = await Promise.all(
-    sections.map((section) => resolveSection(section, strip.map(toBannerDto), settings, pricer)),
+    sections.map((section) => resolveSection(section, strip.map(toBannerDto), settings)),
   );
 
   return {
@@ -1314,8 +1348,7 @@ async function resolveSection(
   row: SectionRow,
   stripBanners: StorefrontBannerDto[],
   settings: Pick<SettingsDto, 'commerce' | 'wallet'> | null,
-  pricer: DistancePricer,
-): Promise<StorefrontSectionDto | null> {
+): Promise<LoadedSection | null> {
   /*
    * `configJson` is `Json` and its shape follows `type` — which is exactly why
    * the type is read from its own column rather than sniffed from the value,
@@ -1372,15 +1405,14 @@ async function resolveSection(
         where: { id: { in: wanted }, ...VISIBLE_PRODUCT },
         select: { ...CARD_SELECT, id: true },
       });
-      await pricer.prime(rows);
       const byId = new Map(rows.map((product) => [product.id, product]));
-      const products = wanted.flatMap((id) => {
+      const ordered = wanted.flatMap((id) => {
         const found = byId.get(id);
-        return found ? [toCardDto(found, pricer)] : [];
+        return found ? [found] : [];
       });
 
-      return products.length > 0
-        ? { ...head, type: 'PRODUCT_CAROUSEL', products, href: null }
+      return ordered.length > 0
+        ? { ...head, type: 'PRODUCT_CAROUSEL', rows: ordered, href: null }
         : null;
     }
 
@@ -1415,7 +1447,7 @@ async function resolveSection(
       return {
         ...head,
         type: 'TAG_CAROUSEL',
-        products: await toCards(rows, pricer),
+        rows,
         // The tag is a collection, so the row has somewhere to lead.
         href: `/collections/${tag.slug}`,
       };
@@ -1428,8 +1460,8 @@ async function resolveSection(
        * and brought back does not come round as new again, and a copy made with
        * Duplicate starts unset until it is published.
        *
-       * The window is recomputed on every render rather than swept by a job, so
-       * a product leaves the band the moment its time is up — nothing has to run
+       * The window is recomputed on every load rather than swept by a job, so
+       * a product leaves the band within a minute of its time being up — nothing has to run
        * for that to happen, and nothing can forget to.
        */
       const days = typeof config.days === 'number' ? Math.min(Math.max(config.days, 1), 90) : 15;
@@ -1445,7 +1477,7 @@ async function resolveSection(
       // An empty window hides the band rather than rendering a titled gap.
       if (rows.length === 0) return null;
 
-      return { ...head, type: 'NEW_ARRIVALS', products: await toCards(rows, pricer), href: null };
+      return { ...head, type: 'NEW_ARRIVALS', rows, href: null };
     }
 
     case 'TRENDING': {
@@ -1498,18 +1530,17 @@ async function resolveSection(
         where: { ...VISIBLE_PRODUCT, id: { in: ranked } },
         select: { ...CARD_SELECT, id: true },
       });
-      await pricer.prime(rows);
       // The ranking's order, not the database's.
       const byId = new Map(rows.map((product) => [product.id, product]));
-      const products = ranked
+      const trending = ranked
         .flatMap((productId) => {
           const found = byId.get(productId);
-          return found ? [toCardDto(found, pricer)] : [];
+          return found ? [found] : [];
         })
         .slice(0, limit);
-      if (products.length === 0) return null;
+      if (trending.length === 0) return null;
 
-      return { ...head, type: 'TRENDING', products, href: null };
+      return { ...head, type: 'TRENDING', rows: trending, href: null };
     }
 
     case 'RATE_TICKER': {
@@ -1524,7 +1555,7 @@ async function resolveSection(
       });
       if (rows.length === 0) return null;
 
-      return { ...head, type: 'RATE_TICKER', products: await toCards(rows, pricer), href: null };
+      return { ...head, type: 'RATE_TICKER', rows, href: null };
     }
 
     case 'BANNER_STRIP':
